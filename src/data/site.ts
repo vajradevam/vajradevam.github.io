@@ -18,6 +18,7 @@ export const navItems = [
   { href: '/projects/', label: 'Projects', key: 'projects' },
   { href: '/blog/', label: 'Blog', key: 'blog' },
   { href: '/writings/', label: 'Writings', key: 'writings' },
+  { href: '/my-gf/', label: 'My Gf', key: 'mygf' },
 ] as const;
 
 export type NavKey = (typeof navItems)[number]['key'];
