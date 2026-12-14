@@ -1,0 +1,1199 @@
+% Build:  latexmk -pdf -outdir=/tmp/isa-build isa-and-microarchitecture.tex
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[margin=27mm]{geometry}
+\usepackage{libertinus}
+\usepackage[scaled=0.82]{beramono}
+\usepackage[final]{microtype}
+\usepackage{amsmath,amsthm,xcolor,booktabs,tabularx,caption,float,titlesec,listings,enumitem}
+\usepackage{tikz,pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,automata,shapes.geometric}
+\usepackage[hidelinks,pdftitle={The Contract and the Machine},pdfauthor={Aman Pathak, Jyotiprakash Mishra}]{hyperref}
+
+\definecolor{spec}{HTML}{1F4E79}
+\definecolor{specbg}{HTML}{E8EFF7}
+\definecolor{warm}{HTML}{A8431C}
+\definecolor{warmbg}{HTML}{F8EAE3}
+\definecolor{grey}{HTML}{6B7280}
+\definecolor{greybg}{HTML}{F1F2F4}
+
+\linespread{1.04}
+\captionsetup{font=small,labelfont=bf,labelsep=period,width=0.92\linewidth}
+\titleformat{\section}{\large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalsize\bfseries\itshape}{\thesubsection}{0.8em}{}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\lstset{basicstyle=\ttfamily\small,frame=tb,framerule=0.6pt,xleftmargin=2em,framexleftmargin=1.5em,
+  numbers=left,numberstyle=\tiny\color{grey},captionpos=b,aboveskip=1em}
+\renewcommand{\lstlistingname}{Listing}
+\setcounter{topnumber}{3}
+\renewcommand{\topfraction}{0.9}\renewcommand{\textfraction}{0.08}
+
+\tikzset{
+  every picture/.style={line width=0.6pt, >={Stealth[length=1.8mm]}, font=\footnotesize},
+  box/.style={draw, rounded corners=1.5pt, align=center, minimum height=8mm, minimum width=16mm, fill=white},
+  sbox/.style={box, draw=spec, fill=specbg},
+  wbox/.style={box, draw=warm, fill=warmbg},
+  gbox/.style={box, draw=grey, fill=greybg},
+  reg/.style={draw, fill=greybg, minimum width=3.2mm, minimum height=26mm, inner sep=0pt},
+  note/.style={font=\scriptsize, text=grey},
+}
+
+\newcommand{\isa}{\textsc{isa}}
+
+\raggedbottom
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries The Contract and the Machine\par}
+\vspace{2mm}
+{\large Instruction set architecture, microarchitecture,\\ and the line that lets each change without the other\par}
+\vspace{5mm}
+{Aman Pathak, Jyotiprakash Mishra}\\[1mm]
+{\small BITS Pilani}\\[1mm]
+{\small December 2026}
+\end{center}
+\vspace{2mm}
+
+\begin{center}
+\begin{minipage}{0.86\linewidth}\small
+\textbf{Abstract.} A program compiled years ago will often run, unmodified, on a
+processor designed last month. The two share almost nothing in their internal
+construction. What they share is an agreement about behaviour: the instruction
+set architecture. This article examines that agreement and the hardware beneath
+it. We follow a single four-instruction loop from its binary encoding through a
+single-cycle datapath, a pipeline and an out-of-order core, and count what each
+one costs. We then look at where the clean separation strains: memory
+ordering, cache coherence and speculative execution. The intended reader can program but has not
+necessarily studied hardware.\par
+\vspace{1.5mm}
+\textbf{Keywords:} instruction set architecture, microarchitecture, pipelining,
+out-of-order execution, memory consistency.
+\end{minipage}
+\end{center}
+
+\section{Introduction}
+
+In 1964 IBM did something that was then unusual. It announced System/360 as a
+\emph{family}: machines that differed greatly in speed and price, all promising
+to run the same programs. The smallest models moved data through the processor
+one byte at a time and the largest eight bytes at a time, and a programmer was
+not supposed to care. To describe what stayed fixed across the family, Amdahl,
+Blaauw and Brooks used the word \emph{architecture}, meaning the attributes of
+the system as the programmer sees it~\cite{amdahl}.
+
+The word has since been stretched to cover nearly everything, which is a pity,
+because the original idea is precise and useful. We still need it, along with a
+second term for everything it deliberately leaves out.
+
+\begin{definition}
+An \emph{instruction set architecture} (\isa) is the specification of a
+processor's software-visible behaviour: its instructions and their encodings,
+the state they operate on, the rules for accessing memory, and the response to
+exceptional events.
+\end{definition}
+
+\begin{definition}
+A \emph{microarchitecture} is a particular hardware organisation that implements
+an \isa: the datapaths, control logic, caches, predictors and buffers that
+together produce the specified behaviour.
+\end{definition}
+
+The \isa{} sits in an awkward and powerful position (Figure~\ref{fig:waist}).
+Many languages and operating systems rest on top of it, and many chips support
+it from below. Traffic between the two halves has to pass through a
+comparatively small document.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \foreach \y/\w/\t in {3.2/118/{applications}, 2.45/96/{languages and libraries}, 1.7/74/{compilers and operating systems}}
+    \node[gbox, minimum width=\w mm, minimum height=6.5mm] at (0,\y) {\t};
+  \node[sbox, minimum width=52mm, line width=1.2pt] (i) at (0,0.85) {\bfseries instruction set architecture};
+  \foreach \y/\w/\t in {0/74/{microarchitecture}, -0.75/96/{logic gates and circuits}, -1.5/118/{transistors}}
+    \node[gbox, minimum width=\w mm, minimum height=6.5mm] at (0,\y) {\t};
+  \draw[decorate, decoration={}, ->] (6.5,1.3) -- node[right, note, align=left] {software\\ depends\\ on it} (6.5,3.4);
+  \draw[->] (6.5,0.4) -- node[right, note, align=left] {hardware\\ delivers\\ it} (6.5,-1.7);
+\end{tikzpicture}
+\caption{The computing stack as an hourglass. The \isa{} is its narrow waist.}
+\label{fig:waist}
+\end{figure}
+
+It helps to picture what life is like without such a line. Suppose every program
+had to be written with the exact wiring of one machine in mind: how many cycles
+its multiplier takes, which registers feed which adder. A faster successor with a
+different multiplier would then be a different machine in every sense that
+matters to its owner, and the old software would be scrap. The contract exists to
+stop that from happening. Hardware designers may rebuild anything below it, and
+programmers may ignore everything below it, as long as both sides respect what is
+written.
+
+``As long as'' carries a lot of weight, and much of this article is about it. We
+begin with what an \isa{} says (Section~2), then build four progressively cleverer
+machines for the same small program (Section~3), measure them (Section~4), and
+finally look at the places where hardware detail leaks back up into software
+(Sections~5 and~6). Nothing is assumed beyond some programming experience and a
+rough idea that a processor has registers and memory.
+
+\section{What the contract contains}
+
+\subsection{State and instructions}
+
+An \isa{} begins by saying what exists. In the 64-bit base of RISC-V, the
+running example here, a program sees thirty-two integer registers, a program
+counter and a flat, byte-addressed memory~\cite{riscv}. Register \texttt{x0}
+always reads as zero. Each instruction is a rule for moving from one such state
+to the next (Figure~\ref{fig:state}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \foreach \ox/\lab in {0/{state before}, 9.2/{state after}} {
+    \begin{scope}[xshift=\ox cm]
+      \node[sbox, minimum width=32mm, minimum height=30mm] (sbx) at (0,0) {};
+      \node[font=\footnotesize\bfseries, anchor=south] at (sbx.north) {\lab};
+    \end{scope}
+  }
+  \foreach \ox/\pc/\a/\t in {0/0x1004/10/7, 9.2/0x1008/17/7} {
+    \begin{scope}[xshift=\ox cm]
+      \node at (0,1.0) {\texttt{pc = \pc}};
+      \node at (0,0.45) {\texttt{a1 = \a}};
+      \node at (0,-0.1) {\texttt{t0 = \t}};
+      \node[note] at (0,-0.65) {other registers};
+      \node[note] at (0,-1.1) {memory};
+    \end{scope}
+  }
+  \node[wbox, minimum width=34mm] (i) at (4.6,0) {\texttt{add a1, a1, t0}};
+  \draw[->] (1.7,0) -- (i);
+  \draw[->] (i) -- (7.5,0);
+\end{tikzpicture}
+\caption{An instruction is a function from architectural state to architectural state.}
+\label{fig:state}
+\end{figure}
+
+The word \emph{state} deserves a moment. It means everything that must be
+preserved for a program to carry on: stop a processor between two instructions,
+save the state, restore it a week later, and the program cannot tell. Anything
+the hardware keeps that does not pass this test, such as the contents of a cache,
+is not architectural state. This gives a practical way to decide on which side of
+the line something falls. If two correct implementations are allowed to disagree
+about it, it is not part of the contract.
+
+Instructions come in a few families. \emph{Arithmetic and logic} instructions
+such as \texttt{add} work on registers. \emph{Loads and stores} move values
+between registers and memory, and in RISC-V they are the only instructions that
+touch memory. \emph{Branches and jumps} change the program counter. A small
+remainder deals with the system itself: calling the operating system, ordering
+memory, reading counters. An instruction not marked as a jump or taken branch
+moves the counter on to the next instruction, and that humble rule is as much a
+part of the specification as the arithmetic.
+
+The fine print matters. A specification must say what \texttt{add} does when the
+sum does not fit in 64 bits. RISC-V says the result wraps around and nothing else
+happens. It must say what division by zero produces; on RISC-V the quotient has
+all bits set and no trap occurs, while x86 raises an exception. Neither answer is
+obviously right. What would be wrong is leaving it unsaid, because then two chips
+could differ and both claim to be correct.
+
+\subsection{Encoding}
+
+The contract must also say which bits mean what. RISC-V uses a small number of
+fixed 32-bit formats (Figure~\ref{fig:formats}). The register fields stay in the
+same positions wherever they appear, so the hardware can start reading registers
+before it has finished working out which instruction it holds. Here a decision
+in the \isa{} is plainly made with implementers in mind.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=3.8mm,y=6.6mm]
+  % fields: width in bits / label / style
+  \newcommand{\row}[3]{%
+    \node[anchor=east, font=\footnotesize\bfseries] at (-0.4,#1) {#2};
+    \def\x{0}%
+    \foreach \w/\t/\s in {#3} {
+      \node[\s, rounded corners=0pt, anchor=west, inner sep=0pt, minimum height=6.6mm, minimum width=\w*3.8mm] at (\x,#1) {\ttfamily\scriptsize\t};
+      \pgfmathparse{\x+\w}\xdef\x{\pgfmathresult}}}
+  \row{0}{R}{7/funct7/sbox, 5/rs2/box, 5/rs1/box, 3/funct3/sbox, 5/rd/box, 7/opcode/sbox}
+  \row{-1}{I}{12/{imm[11:0]}/wbox, 5/rs1/box, 3/funct3/sbox, 5/rd/box, 7/opcode/sbox}
+  \row{-2}{S}{7/{imm[11:5]}/wbox, 5/rs2/box, 5/rs1/box, 3/funct3/sbox, 5/{imm[4:0]}/wbox, 7/opcode/sbox}
+  \row{-3}{B}{7/{imm[12,10:5]}/wbox, 5/rs2/box, 5/rs1/box, 3/funct3/sbox, 5/{[4:1,11]}/wbox, 7/opcode/sbox}
+  \row{-4}{U}{20/{imm[31:12]}/wbox, 5/rd/box, 7/opcode/sbox}
+  \row{-5}{J}{20/{imm[20,10:1,11,19:12]}/wbox, 5/rd/box, 7/opcode/sbox}
+  \foreach \x/\b in {0/31, 7/24, 12/19, 17/14, 20/11, 25/6, 32/0} \node[note] at (\x,0.8) {\b};
+\end{tikzpicture}
+\caption{The six base instruction formats of RISC-V~\cite{riscv}. Blue: operation. White: registers. Orange: immediate (constant) bits.}
+\label{fig:formats}
+\end{figure}
+
+Each format spends its 32 bits differently because instructions need different
+things. An R-type instruction names three registers and no constant. An I-type
+gives up one source register to make room for a 12-bit constant, enough for
+values from $-2048$ to $2047$. Stores and branches need two source registers and
+a constant but no destination, so their constant is split around the register
+fields. The split looks untidy on paper. In silicon it is free, since it is only
+a matter of which wire goes where, and it buys something valuable: the register
+numbers are found in the same place every time. The sign bit of every immediate
+is also always bit~31, so sign extension can begin immediately.
+
+Small constants are common and large ones are rare, so the rare case takes two
+instructions. \texttt{lui} (U-type) places twenty bits in the upper part of a
+register and an \texttt{addi} fills in the low twelve. An encoding is a budget,
+and every field made wider is taken from another.
+
+\subsection{The running example}
+
+The loop in Listing~\ref{lst:loop} adds up an array of 32-bit integers. Register
+\texttt{a0} walks along the array, \texttt{a2} marks its end and \texttt{a1}
+collects the sum. Table~\ref{tab:enc} gives the bytes a processor actually
+receives.
+
+\begin{lstlisting}[caption={Summing an array in RISC-V assembly.},label={lst:loop},float=!ht]
+loop:  lw    t0, 0(a0)        # load the next element
+       add   a1, a1, t0       # add it to the sum
+       addi  a0, a0, 4        # advance the pointer
+       bne   a0, a2, loop     # repeat until the end
+\end{lstlisting}
+
+\begin{table}[H]
+\centering\small
+\caption{Machine encoding of the loop.}\label{tab:enc}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Instruction & Word & Format & Reads $\rightarrow$ writes\\
+\midrule
+\texttt{lw t0, 0(a0)}      & \texttt{0x00052283} & I & \texttt{a0}, memory $\rightarrow$ \texttt{t0}\\
+\texttt{add a1, a1, t0}    & \texttt{0x005585B3} & R & \texttt{a1}, \texttt{t0} $\rightarrow$ \texttt{a1}\\
+\texttt{addi a0, a0, 4}    & \texttt{0x00450513} & I & \texttt{a0} $\rightarrow$ \texttt{a0}\\
+\texttt{bne a0, a2, loop}  & \texttt{0xFEC51AE3} & B & \texttt{a0}, \texttt{a2} $\rightarrow$ \texttt{pc}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+That table is very nearly everything the contract has to say about our loop. It
+says nothing about how long any line takes.
+
+It is worth decoding one word by hand, once, to see that there is no magic in it.
+Take the last one, \texttt{0xFEC51AE3}. The low seven bits are \texttt{1100011},
+which is the opcode for conditional branches, so the word is B-type and the rest
+of the fields fall into place (Figure~\ref{fig:decode}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=3.9mm,y=7mm]
+  \def\x{0}
+  \foreach \w/\bits/\name/\mean/\sty in {
+      1/1/{}/{}/wbox, 6/111111/{imm[10:5]}/{}/wbox, 5/01100/rs2/{x12 = a2}/box, 5/01010/rs1/{x10 = a0}/box,
+      3/001/funct3/{bne}/sbox, 4/1010/{imm[4:1]}/{}/wbox, 1/1/{}/{}/wbox, 7/1100011/opcode/{branch}/sbox} {
+    \node[\sty, rounded corners=0pt, anchor=west, inner sep=0pt, minimum height=7mm, minimum width=\w*3.9mm] at (\x,0) {\ttfamily\scriptsize\bits};
+    \node[note, anchor=north] at (\x+\w/2,-0.55) {\name};
+    \node[note, anchor=north, text=spec] at (\x+\w/2,-1.05) {\mean};
+    \pgfmathparse{\x+\w}\xdef\x{\pgfmathresult}
+  }
+  \node[note, anchor=south] at (0.5,0.55) {imm[12]};
+  \node[note, anchor=south] at (24.5,0.55) {imm[11]};
+  \node[anchor=north] at (16,-2.0) {offset $=$ \texttt{1\,1\,111111\,1010\,0} $=-12$ bytes};
+\end{tikzpicture}
+\caption{Decoding \texttt{0xFEC51AE3}. The immediate is reassembled from four pieces, and a final zero is implied.}
+\label{fig:decode}
+\end{figure}
+
+Reassemble the immediate in order, bits 12, 11, 10 to 5 and 4 to 1, then append
+the implied zero, and the 13-bit two's-complement number is $-12$. The branch sits
+twelve bytes after the label \texttt{loop}, three instructions of four bytes each,
+so it points exactly where it should. The offset is relative to the branch itself,
+which means the loop works wherever it is loaded.
+
+\subsection{Contracts differ}
+
+Other \isa s answered the same design questions differently
+(Table~\ref{tab:isas}). None of these choices is visible in a C program, and all
+of them are visible to the compiler.
+
+\begin{table}[H]
+\centering\small
+\caption{Selected properties of three widely used \isa s (baseline, without optional extensions).}\label{tab:isas}
+\begin{tabularx}{\linewidth}{@{}lXXX@{}}
+\toprule
+ & x86-64 & AArch64 & RV64\\
+\midrule
+Instruction length & 1 to 15 bytes & 4 bytes & 4 bytes (2 with C)\\
+General registers & 16 & 31 & 31, plus zero\\
+Arithmetic on memory & yes & no & no\\
+Condition flags & yes & yes & no\\
+Memory model & total store order & weakly ordered & weakly ordered\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Figure~\ref{fig:timeline} places these in time. The long-lived entries are
+striking. A contract that succeeds gathers software, and the software then makes
+it very hard to abandon.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=2.25mm]
+  \draw[->, line width=0.9pt] (0,0) -- (62,0);
+  \foreach \yr in {1960,1970,1980,1990,2000,2010,2020}
+    { \draw (\yr-1960,0.08) -- (\yr-1960,-0.08) node[below, note] {\yr}; }
+  \foreach \yr/\h/\name/\s in {1964/0.6/{System/360}/gbox, 1971/1.35/{Intel 4004}/gbox, 1978/0.6/{8086 (x86)}/sbox,
+      1985/1.35/{ARM}/sbox, 1993/0.6/{PowerPC}/gbox, 2003/1.35/{x86-64}/sbox, 2011/0.6/{AArch64}/sbox, 2014/1.35/{RISC-V 2.0}/sbox} {
+    \draw[grey] (\yr-1960,0) -- (\yr-1960,\h);
+    \node[\s, minimum height=5mm, minimum width=0pt, inner sep=2.5pt, anchor=south] at (\yr-1960,\h) {\name};
+    \fill (\yr-1960,0) circle (1.4pt);
+  }
+\end{tikzpicture}
+\caption{Some instruction sets by year of introduction, publication or first shipment.}
+\label{fig:timeline}
+\end{figure}
+
+\subsection{The RISC and CISC argument}
+
+The differences in Table~\ref{tab:isas} have a history. Many early instruction
+sets were designed when memory was small and programmers often wrote assembly by
+hand, so dense, powerful instructions paid off. A single x86 instruction can
+still load from memory, add, and store the result back. Around 1980 a different
+school argued that compilers rarely used the elaborate instructions well, and
+that a small, regular set would be easier to pipeline and build~\cite{ditzel}.
+These became known as \emph{reduced} instruction set computers, and the older
+style was retroactively labelled \emph{complex}.
+
+The labels have aged badly. Modern x86 processors translate their instructions
+into simpler internal operations, often called \emph{micro-operations}, and
+execute those out of order. Arm processors, nominally RISC, also split some
+instructions up and fuse some pairs together. What remains of the difference is
+felt mostly at the front of the processor: finding where each x86 instruction
+starts is real work when lengths vary from 1 to 15 bytes, and trivial when every
+instruction is four.
+
+\subsection{What the \isa{} does not say: conventions}
+
+In our loop, \texttt{a0} holds a pointer and \texttt{t0} a temporary. The
+hardware attaches no such meaning; to it they are \texttt{x10} and \texttt{x5}.
+The names come from the \emph{application binary interface} (ABI), a second
+agreement, between pieces of software, about which registers carry arguments and
+which a function must preserve. An ABI also fixes how the stack is laid out and
+how to ask the operating system for service. A compiled program therefore depends
+on both agreements, which is why a Linux binary does not run on Windows even on
+the same chip.
+
+\subsection{When things go wrong}
+
+The contract must cover failure too. If our \texttt{lw} touches an address that
+is not mapped, the processor raises an exception: it stops, records the address
+of the offending instruction and the cause, raises its privilege level and jumps
+to a handler in the operating system. The important promise is that exceptions
+are \emph{precise}. Every earlier instruction appears to have completed, and no
+later one appears to have started. The operating system can then load the missing
+page and restart the load as if nothing had happened. This promise is cheap to
+keep in a simple machine and takes real effort in a fast one, as we will see.
+
+Privilege levels belong to the \isa{} as well, along with the format of page
+tables. They are what let an operating system defend itself and its programs from
+one another.
+
+\subsection{Growing without breaking}
+
+A successful contract cannot stand still. The usual method is to add to it and
+never take away. RISC-V is explicit about this: a small base integer set, then
+named extensions for multiplication (M), atomics (A), floating point (F and D),
+compressed 16-bit instructions (C) and vectors (V). x86 has accumulated MMX, SSE,
+AVX and more. Old programs keep working on new chips. The reverse does not hold,
+so software must either target an old common subset or check at run time which
+features are present. Named bundles, such as the RISC-V profiles or the x86-64
+microarchitecture levels, exist to make that choice manageable. The latter name
+is a small irony, since what they list are architectural features.
+
+\section{Keeping the contract}
+
+We now hand the same four words to successively more ambitious hardware.
+
+\subsection{One instruction per cycle}
+
+The simplest organisation finishes each instruction completely before starting
+the next. One clock cycle carries a signal from the program counter through
+instruction memory, registers, arithmetic unit and data memory
+(Figure~\ref{fig:single}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[reg, minimum height=12mm] (pc) at (0,0) {};  \node[above] at (pc.north) {PC};
+  \node[sbox, minimum height=18mm] (im) at (1.7,0) {instruction\\ memory};
+  \node[sbox, minimum height=18mm] (rf) at (4.6,0) {register\\ file};
+  \node[wbox, trapezium, trapezium angle=70, shape border rotate=270, minimum height=10mm, minimum width=18mm] (alu) at (7.2,0) {ALU};
+  \node[sbox, minimum height=18mm] (dm) at (9.7,0) {data\\ memory};
+  \node[gbox, minimum width=6mm, minimum height=14mm] (mx) at (11.8,0) {\rotatebox{90}{select}};
+  \draw[->] (pc) -- (im);
+  \draw[->] (im) -- node[above, note] {bits} (rf);
+  \draw[->] ([yshift=3mm]rf.east) -- ([yshift=3mm]rf.east -| alu.west);
+  \draw[->] ([yshift=-3mm]rf.east) -- ([yshift=-3mm]rf.east -| alu.west);
+  \draw[->] (alu) -- node[above, note] {addr.} (dm);
+  \draw[->] (dm) -- (mx);
+  \draw[->] (alu.east) ++(0.35,0) |- ($(dm.south)+(0,-0.35)$) -| ([xshift=-1.5mm]mx.south);
+  \draw[->] (mx.east) -- ++(0.35,0) |- node[pos=0.75, above, note] {write back} ($(rf.south)+(0,-0.95)$) -- (rf.south);
+  \node[gbox, minimum width=12mm, minimum height=6mm] (p4) at (1.7,1.75) {$+4$};
+  \draw[->] ($(pc.east)+(0.25,0)$) |- (p4);
+  \draw[->] (p4.north) -- ++(0,0.3) -| ($(pc.west)+(-0.45,0)$) -- (pc.west);
+  \node[note] at (0.6,2.65) {next PC (or a branch target)};
+\end{tikzpicture}
+\caption{A simplified single-cycle datapath.}
+\label{fig:single}
+\end{figure}
+
+It is easy to understand and easy to verify. Its weakness is that the clock must
+be slow enough for the longest instruction, here the load, and every other
+instruction waits out the same period.
+
+Besides the path for data there is \emph{control}. A decoder looks at the opcode
+and function fields and sets a handful of signals that steer the multiplexers and
+decide what gets written (Table~\ref{tab:ctl}).
+
+\begin{table}[H]
+\centering\small
+\caption{Control signals for the four instructions. A dash means the value does not matter.}\label{tab:ctl}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & write register & second ALU input & memory & result from & branch\\
+\midrule
+\texttt{lw}   & yes & immediate & read & memory & no\\
+\texttt{add}  & yes & register  & --- & ALU & no\\
+\texttt{addi} & yes & immediate & --- & ALU & no\\
+\texttt{bne}  & no  & register  & --- & --- & yes\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+This is the decoder in miniature. A real one has more signals and many more rows,
+but the idea is the same: the bits of the instruction configure the machine for
+one cycle. With the stage delays we use in Section~4 (200\,ps for instruction
+memory, the ALU and data memory, 100\,ps for reading and for writing registers),
+the instructions need quite different amounts of time (Table~\ref{tab:lat}).
+
+\begin{table}[H]
+\centering\small
+\caption{Time each instruction actually needs, in picoseconds.}\label{tab:lat}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & fetch & read reg. & ALU & data mem. & write reg. & total\\
+\midrule
+\texttt{lw}   & 200 & 100 & 200 & 200 & 100 & 800\\
+\texttt{add}  & 200 & 100 & 200 & --- & 100 & 600\\
+\texttt{addi} & 200 & 100 & 200 & --- & 100 & 600\\
+\texttt{bne}  & 200 & 100 & 200 & --- & ---  & 500\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+One iteration needs 2500\,ps of real work and is charged 3200\,ps, because every
+instruction pays the price of the slowest. Worse, at any moment most of the
+hardware is idle: while the data memory is being read, the instruction memory has
+nothing to do. Both complaints have the same cure.
+
+\subsection{Pipelining}
+
+The classic remedy is to cut that long path into stages, with a register between
+each pair to hold work in progress~\cite{hp}. Five stages are traditional:
+fetch (IF), decode (ID), execute (EX), memory (MEM) and write-back (WB). Five
+instructions can then be under way at once (Figure~\ref{fig:pipe}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \foreach \x/\n in {0/IF, 2.6/ID, 5.2/EX, 7.8/MEM, 10.4/WB}
+    \node[sbox, minimum width=17mm, minimum height=14mm] (\n) at (\x,0) {\bfseries \n};
+  \foreach \x/\n in {1.3/r1, 3.9/r2, 6.5/r3, 9.1/r4}
+    \node[reg] (\n) at (\x,0) {};
+  \foreach \a/\b in {IF/r1, r1/ID, ID/r2, r2/EX, EX/r3, r3/MEM, MEM/r4, r4/WB} \draw[->] (\a) -- (\b);
+  \draw[->, warm, line width=1.1pt] (r3.south) |- ($(EX.south)+(0,-0.8)$) -- (EX.south);
+  \draw[->, warm, line width=1.1pt] (r4.south) |- ($(EX.south)+(0,-1.25)$) -| ([xshift=-4mm]EX.south);
+  \node[note, text=warm] at (6.5,-2.35) {forwarding: a result is used before it reaches the register file};
+  \draw[->, spec, dashed] (EX.north) |- ($(IF.north)+(0,0.8)$) -- (IF.north);
+  \node[note, text=spec] at (2.6,1.75) {branch outcome redirects fetch};
+\end{tikzpicture}
+\caption{Five-stage pipeline with forwarding paths.}
+\label{fig:pipe}
+\end{figure}
+
+Overlap creates \emph{hazards}. The \texttt{add} needs a value that the
+\texttt{lw} is still fetching from memory, so it must wait a cycle even with
+forwarding. The \texttt{bne} is not resolved until EX, and if the processor has
+guessed that it falls through, the two instructions fetched behind it must be
+thrown away. Figure~\ref{fig:timing} shows one full iteration.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=9.5mm, y=6mm]
+  \newcommand{\cell}[4]{\node[#4, rounded corners=0.5pt, minimum width=8.8mm, minimum height=5mm, inner sep=0pt] at (#1,-#2) {\scriptsize #3};}
+  \foreach \c in {1,...,12} \node[note] at (\c,0.2) {\c};
+  \node[note, anchor=east] at (0.3,0.2) {cycle};
+  \foreach \r/\t in {1/{lw}, 2/{add}, 3/{addi}, 4/{bne}, 5/{(wrong path)}, 6/{(wrong path)}, 7/{lw, next pass}}
+    \node[anchor=east] at (0.3,-\r) {\ttfamily\scriptsize \t};
+  \foreach \s [count=\i] in {IF,ID,EX,MEM,WB} \cell{\i}{1}{\s}{sbox}
+  \cell{2}{2}{IF}{sbox}\cell{3}{2}{ID}{sbox}\cell{4}{2}{stall}{wbox}\cell{5}{2}{EX}{sbox}\cell{6}{2}{MEM}{sbox}\cell{7}{2}{WB}{sbox}
+  \cell{3}{3}{IF}{sbox}\cell{4}{3}{stall}{wbox}\cell{5}{3}{ID}{sbox}\cell{6}{3}{EX}{sbox}\cell{7}{3}{MEM}{sbox}\cell{8}{3}{WB}{sbox}
+  \cell{5}{4}{IF}{sbox}\cell{6}{4}{ID}{sbox}\cell{7}{4}{EX}{sbox}\cell{8}{4}{MEM}{sbox}\cell{9}{4}{WB}{sbox}
+  \cell{6}{5}{IF}{gbox}\cell{7}{5}{ID}{gbox}\cell{8}{5}{flush}{wbox}
+  \cell{7}{6}{IF}{gbox}\cell{8}{6}{flush}{wbox}
+  \foreach \s [count=\i from 8] in {IF,ID,EX,MEM,WB} \cell{\i}{7}{\s}{sbox}
+  \draw[<->, warm] (1,-7.8) -- node[below, text=warm] {7 cycles per iteration} (8,-7.8);
+\end{tikzpicture}
+\caption{Pipeline timing for one loop iteration, with the branch predicted not taken.}
+\label{fig:timing}
+\end{figure}
+
+Seven cycles for four instructions is disappointing, and both losses can be
+attacked. A compiler may move the \texttt{addi} between the load and the add,
+filling the gap with useful work. The program means the same thing, and the
+iteration now takes six cycles. Note who did this: a piece of software used
+knowledge of the microarchitecture to run faster, without depending on it to be
+correct.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=9.5mm, y=6mm]
+  \newcommand{\cell}[4]{\node[#4, rounded corners=0.5pt, minimum width=8.8mm, minimum height=5mm, inner sep=0pt] at (#1,-#2) {\scriptsize #3};}
+  \foreach \c in {1,...,11} \node[note] at (\c,0.2) {\c};
+  \node[note, anchor=east] at (0.3,0.2) {cycle};
+  \foreach \r/\t in {1/{lw}, 2/{addi}, 3/{add}, 4/{bne}, 5/{(wrong path)}, 6/{(wrong path)}, 7/{lw, next pass}}
+    \node[anchor=east] at (0.3,-\r) {\ttfamily\scriptsize \t};
+  \cell{1}{1}{IF}{sbox}\cell{2}{1}{ID}{sbox}\cell{3}{1}{EX}{sbox}\cell{4}{1}{MEM}{sbox}\cell{5}{1}{WB}{sbox}
+  \cell{2}{2}{IF}{wbox}\cell{3}{2}{ID}{wbox}\cell{4}{2}{EX}{wbox}\cell{5}{2}{MEM}{wbox}\cell{6}{2}{WB}{wbox}
+  \cell{3}{3}{IF}{sbox}\cell{4}{3}{ID}{sbox}\cell{5}{3}{EX}{sbox}\cell{6}{3}{MEM}{sbox}\cell{7}{3}{WB}{sbox}
+  \cell{4}{4}{IF}{sbox}\cell{5}{4}{ID}{sbox}\cell{6}{4}{EX}{sbox}\cell{7}{4}{MEM}{sbox}\cell{8}{4}{WB}{sbox}
+  \cell{5}{5}{IF}{gbox}\cell{6}{5}{ID}{gbox}\cell{7}{5}{flush}{wbox}
+  \cell{6}{6}{IF}{gbox}\cell{7}{6}{flush}{wbox}
+  \cell{7}{7}{IF}{sbox}\cell{8}{7}{ID}{sbox}\cell{9}{7}{EX}{sbox}\cell{10}{7}{MEM}{sbox}\cell{11}{7}{WB}{sbox}
+  \draw[<->, warm] (1,-7.8) -- node[below, text=warm] {6 cycles per iteration} (7,-7.8);
+\end{tikzpicture}
+\caption{The same loop after moving \texttt{addi} (orange) into the load's shadow. The stall is gone.}
+\label{fig:resched}
+\end{figure}
+
+\paragraph{Three kinds of hazard.} Textbooks sort the obstacles into three
+groups~\cite{hp}. A \emph{structural} hazard means two instructions want the same
+piece of hardware at once; separate instruction and data caches remove the most
+obvious one. A \emph{data} hazard means an instruction needs a result that is not
+ready. A \emph{control} hazard means the processor does not yet know what to
+fetch.
+
+Data hazards are handled by a little comparison logic. If the instruction now in
+MEM or WB is going to write a register that the instruction in EX wants to read,
+and that register is not \texttt{x0}, a multiplexer takes the newer value from the
+pipeline register instead of the stale one. A load is the exception, because its
+data does not exist until the end of MEM. No wire can send a value backwards in
+time, so the hazard unit freezes the following instruction for one cycle and
+pushes an empty slot, a \emph{bubble}, down the pipeline.
+
+\paragraph{Why not a hundred stages?} If splitting into five stages helps,
+splitting further should help more, and for a while it does. Let the logic for
+one instruction take time $T$, cut it into $k$ equal stages, and let each
+pipeline register add an overhead $d$. The clock period is then
+\begin{equation}
+t_{\text{clock}} = \frac{T}{k} + d .
+\end{equation}
+As $k$ grows, $d$ dominates and the clock stops improving, while every
+mispredicted branch now throws away more work and every load is further from its
+result. Power rises too. Desktop processors went very deep in the early 2000s,
+notably with Intel's Pentium~4, and designers then pulled back.
+
+\subsection{Prediction}
+
+The other two cycles go if the processor guesses the branch correctly. A very
+effective early scheme keeps a two-bit counter for each branch, so that a single
+surprise does not overturn a long habit~\cite{smith} (Figure~\ref{fig:bp}). For
+our loop it is wrong about once, on the way out. Together with a buffer that
+remembers where the branch goes, a correct guess costs nothing and the iteration
+falls to four cycles.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[->, node distance=30mm, every state/.style={minimum size=15mm, align=center, inner sep=0pt}]
+  \node[state, draw=grey, fill=greybg] (sn) {strong\\ not};
+  \node[state, draw=grey, fill=greybg, right of=sn] (wn) {weak\\ not};
+  \node[state, draw=spec, fill=specbg, right of=wn] (wt) {weak\\ taken};
+  \node[state, draw=spec, fill=specbg, right of=wt] (st) {strong\\ taken};
+  \path (sn) edge[bend left=20] node[above] {T} (wn)
+        (wn) edge[bend left=20] node[above] {T} (wt)
+        (wt) edge[bend left=20] node[above] {T} (st)
+        (st) edge[bend left=20] node[below] {N} (wt)
+        (wt) edge[bend left=20] node[below] {N} (wn)
+        (wn) edge[bend left=20] node[below] {N} (sn)
+        (sn) edge[loop left] node {N} (sn)
+        (st) edge[loop right] node {T} (st);
+\end{tikzpicture}
+\caption{A two-bit saturating counter. T: branch taken. N: not taken. Blue states predict ``taken''.}
+\label{fig:bp}
+\end{figure}
+
+The value of the second bit shows when the whole loop is run again and again, say
+inside an outer loop. Consider a loop whose branch is taken three times and then
+falls through (Table~\ref{tab:bp}).
+
+\begin{table}[H]
+\centering\small
+\caption{Two predictors on a repeating branch (T taken, N not taken). Both start out predicting ``taken''.}\label{tab:bp}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+actual outcome & T & T & T & N & T & T & T & N\\
+\midrule
+one-bit guess (repeat last) & T & T & T & \textbf{\color{warm}T} & \textbf{\color{warm}N} & T & T & \textbf{\color{warm}T}\\
+two-bit counter guess & T & T & T & \textbf{\color{warm}T} & T & T & T & \textbf{\color{warm}T}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The one-bit scheme is fooled twice on each exit, once leaving and once coming
+back. The two-bit counter drops only to ``weakly taken'' on the way out and is
+right when the loop resumes.
+
+Direction is half the problem. The fetch unit must choose the next address before
+it has even decoded the current word, so it consults a \emph{branch target buffer}
+indexed by the program counter (Figure~\ref{fig:btb}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[box] (pc) at (0,0) {program\\ counter};
+  \node[sbox, minimum width=40mm] (btb) at (3.8,0.8) {target buffer:\\ is this a branch? where to?};
+  \node[sbox, minimum width=40mm] (dir) at (3.8,-0.8) {direction predictor:\\ taken or not?};
+  \node[wbox] (mux) at (8.6,0) {choose next\\ address};
+  \draw[->] (pc.east) -- ++(0.4,0) |- (btb);
+  \draw[->] (pc.east) -- ++(0.4,0) |- (dir);
+  \draw[->] (btb) -| ([xshift=-3mm]mux.north);
+  \draw[->] (dir) -| ([xshift=-3mm]mux.south);
+  \draw[->, dashed] (mux.east) -- ++(0.5,0) |- node[pos=0.75, above, note] {fetch from here next cycle} ($(pc.north)+(0,1.4)$) -- (pc.north);
+\end{tikzpicture}
+\caption{Predicting the next fetch address before the instruction is decoded.}
+\label{fig:btb}
+\end{figure}
+
+Real predictors go much further than one counter per branch. They record the
+pattern of recent outcomes, so that a branch can be predicted from the path that
+led to it. The TAGE family keeps several tables that look back over histories of
+geometrically increasing length~\cite{tage}. Good predictors are right well over
+nine times in ten on typical code. They need to be: a deep, wide core may lose
+something like fifteen to twenty cycles on a wrong guess, with room for dozens of
+instructions in that time. All of this is invisible to the \isa. A predictor can
+be replaced wholesale and no program changes meaning.
+
+\subsection{Out-of-order execution}
+
+To go below one cycle per instruction, a processor must start several at once.
+Which ones it may start depends on the data, shown for two iterations in
+Figure~\ref{fig:dag}. The additions to the sum form a chain, and so do the
+pointer updates, but the two chains never wait for each other.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[op/.style={sbox, minimum width=17mm, minimum height=6mm}]
+  \foreach \k/\y in {1/0, 2/-2.1} {
+    \node[op] (l\k) at (0,\y) {\texttt{lw}$_{\k}$};
+    \node[wbox, minimum height=6mm] (a\k) at (2.8,\y) {\texttt{add}$_{\k}$};
+    \node[wbox, minimum height=6mm] (i\k) at (6.2,\y) {\texttt{addi}$_{\k}$};
+    \node[op] (b\k) at (9.0,\y) {\texttt{bne}$_{\k}$};
+    \draw[->] (l\k) -- (a\k);
+    \draw[->] (i\k) -- (b\k);
+  }
+  \draw[->, warm, line width=1.1pt] (a1) -- node[pos=0.75, right, note] {sum} (a2);
+  \draw[->, warm, line width=1.1pt] (i1) -- node[pos=0.75, right, note] {pointer} (i2);
+  \draw[->] (i1.south west) -- ++(-0.35,-0.45) -| ([xshift=4mm]l2.north);
+\end{tikzpicture}
+\caption{True data dependences across two iterations. Only the arrows constrain the order.}
+\label{fig:dag}
+\end{figure}
+
+An out-of-order core discovers this graph while the program runs, using ideas
+that go back to Tomasulo's work on the IBM System/360 Model~91~\cite{tomasulo}.
+It renames registers to remove false conflicts, holds instructions until their
+inputs are ready, and then retires them in program order so that, from outside,
+nothing appears to have happened early (Figure~\ref{fig:ooo}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[sbox] (f) at (0,0) {fetch and\\ predict};
+  \node[sbox] (d) at (2.6,0) {decode};
+  \node[sbox] (r) at (4.9,0) {rename};
+  \node[wbox, minimum height=30mm] (q) at (7.3,0) {issue\\ queue};
+  \foreach \y/\n/\t in {1.2/u1/{ALU}, 0.4/u2/{ALU}, -0.4/u3/{load/store}, -1.2/u4/{branch}} {
+    \node[box, minimum width=20mm, minimum height=6mm] (\n) at (10,\y) {\t};
+    \draw[->] (q.east |- \n) -- (\n);
+  }
+  \node[sbox, minimum width=75mm] (rob) at (7.0,-2.8) {reorder buffer: retire in program order};
+  \draw[->] (f) -- (d); \draw[->] (d) -- (r); \draw[->] (r) -- (q);
+  \draw[->] (r.south) -- (r.south |- rob.north);
+  \foreach \n in {u1,u2,u3,u4} \draw (\n.east) -- ++(0.3,0) coordinate (x\n);
+  \draw[->] (xu1) |- (rob.east);
+  \begin{scope}[on background layer]
+    \node[draw=grey, dashed, rounded corners, fit=(q)(u1)(u4), inner sep=7pt, label={[note]above:out of order}] {};
+    \node[draw=grey, dashed, rounded corners, fit=(f)(d)(r), inner sep=7pt, label={[note]above:in order}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{Organisation of an out-of-order core, much simplified.}
+\label{fig:ooo}
+\end{figure}
+
+A core able to start two of our instructions each cycle could, at best, finish
+an iteration every two cycles.
+
+\paragraph{Renaming.} Not every apparent dependence is real. The case where one
+instruction reads what an earlier one wrote is a true dependence. But two
+iterations also both \emph{write} \texttt{t0}, and only because the program has
+reused a name. With 31 names and hundreds of instructions in flight, reuse is
+constant. The core therefore keeps a much larger set of physical registers and
+gives every new result a fresh one (Table~\ref{tab:ren}).
+
+\begin{table}[H]
+\centering\small
+\caption{Renaming two iterations. Initially \texttt{a0} is in $p_0$ and \texttt{a1} in $p_1$.}\label{tab:ren}
+\begin{tabular}{@{}ll@{}}
+\toprule
+As written & As executed\\
+\midrule
+\texttt{lw t0, 0(a0)} & $p_2 \leftarrow \text{mem}[p_0]$\\
+\texttt{add a1, a1, t0} & $p_3 \leftarrow p_1 + p_2$\\
+\texttt{addi a0, a0, 4} & $p_4 \leftarrow p_0 + 4$\\
+\texttt{bne a0, a2, loop} & test $p_4 \neq$ \texttt{a2}\\
+\addlinespace
+\texttt{lw t0, 0(a0)} & $p_5 \leftarrow \text{mem}[p_4]$\\
+\texttt{add a1, a1, t0} & $p_6 \leftarrow p_3 + p_5$\\
+\texttt{addi a0, a0, 4} & $p_7 \leftarrow p_4 + 4$\\
+\texttt{bne a0, a2, loop} & test $p_7 \neq$ \texttt{a2}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+After renaming, the second load writes $p_5$ and no longer has to wait for anyone
+to finish with $p_2$. Notice also that it needs only $p_4$, the result of a simple
+addition. The processor can start the next load, and the one after, while the
+first is still on its way back from memory. A compiler cannot easily do this,
+because it does not know which loads will be slow. The hardware finds out as it
+goes.
+
+\paragraph{Retiring.} Instructions enter the reorder buffer in program order,
+finish in whatever order they like, and leave from the head in program order.
+Only on leaving does a result become official. If the instruction at the head
+raised an exception, or turns out to sit after a mispredicted branch, everything
+younger is discarded. This is how a machine that is wildly out of order inside
+still delivers the precise exceptions the contract promised. Stores get the same
+treatment: they wait in a buffer and are not written to the cache until it is
+certain they should happen.
+
+The price is paid in area and power. The structures that search for ready
+instructions and compare every new result against every waiting operand grow
+quickly with width. That is why phones and laptops now commonly mix large cores
+with small, frugal ones, all running the same \isa.
+
+\subsection{Waiting for memory}
+
+So far the load has been assumed quick. Main memory is far slower than the core,
+and processors hide the gap with a hierarchy of caches (Figure~\ref{fig:mem}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \foreach \i/\n/\s/\c in {0/{registers}/{under 1 KiB}/wbox, 1/{L1 cache}/{tens of KiB}/sbox, 2/{L2 cache}/{hundreds of KiB to MiB}/sbox, 3/{L3 cache}/{several to hundreds of MiB}/sbox, 4/{main memory}/{gigabytes}/gbox} {
+    \pgfmathsetmacro{\w}{34+21*\i}
+    \node[\c, minimum width=\w mm, minimum height=7mm] at (0,-0.8*\i) {\textbf{\n}\quad{\scriptsize\s}};
+  }
+  \draw[->] (6.4,0) -- node[right, note, align=left] {larger,\\ slower} (6.4,-3.2);
+\end{tikzpicture}
+\caption{A typical memory hierarchy. Sizes are orders of magnitude.}
+\label{fig:mem}
+\end{figure}
+
+A cache finds data by slicing up the address. For an example 32\,KiB, eight-way
+cache with 64-byte lines and 48-bit addresses, the split is as in
+Figure~\ref{fig:addr}. Our loop reads sixteen consecutive integers from each
+line, so even without prefetching it goes to the next level only once in sixteen
+iterations.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[sbox, rounded corners=0pt, minimum width=62mm] (t) at (0,0) {tag (36 bits)};
+  \node[wbox, rounded corners=0pt, minimum width=25mm, anchor=west] (i) at (t.east) {set index (6)};
+  \node[gbox, rounded corners=0pt, minimum width=25mm, anchor=west] (o) at (i.east) {offset (6)};
+  \node[note, below=1mm of t] {is this the right line?};
+  \node[note, below=1mm of i] {which of 64 sets?};
+  \node[note, below=1mm of o] {which of 64 bytes?};
+\end{tikzpicture}
+\caption{Address fields for the example cache.}
+\label{fig:addr}
+\end{figure}
+
+The cache appears nowhere in Table~\ref{tab:enc}. A program cannot ask a
+\texttt{lw} whether it hit. It can only notice that it took a long time, a point
+that returns in Section~\ref{sec:leak}.
+
+\paragraph{Looking something up.} The index picks a set, the eight tags in that
+set are compared at once, and a match selects the data (Figure~\ref{fig:lookup}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[wbox] (idx) at (0,0) {set index};
+  \foreach \i/\x in {0/3,1/5.1,7/8.4} {
+    \node[sbox, minimum width=18mm, minimum height=16mm] (w\i) at (\x,0) {way \i\\ \scriptsize tag $\mid$ data};
+    \node[circle, draw, inner sep=1.5pt] (c\i) at (\x,-1.6) {$=$};
+    \draw[->] (w\i) -- (c\i);
+  }
+  \node at (6.75,0) {$\cdots$};
+  \node[box] (tag) at (0,-1.6) {address tag};
+  \draw[->] (idx) -- (w0);
+  \draw (tag.south) -- ++(0,-0.3) coordinate (t) -- (t -| 8.0,0);
+  \foreach \i in {0,1,7} \draw[->] ([xshift=-4mm]c\i.south |- t) |- (c\i.west);
+  \node[gbox, minimum width=72mm] (sel) at (5.7,-3.15) {hit? select that way, then the byte at the offset};
+  \foreach \i in {0,1,7} \draw[->] (c\i.south) -- (c\i.south |- sel.north);
+\end{tikzpicture}
+\caption{Lookup in an eight-way set-associative cache.}
+\label{fig:lookup}
+\end{figure}
+
+The numbers follow from the geometry. A 32\,KiB cache with eight ways and 64-byte
+lines has $32768 / (8 \times 64) = 64$ sets, so six bits choose a set and six
+choose a byte. More ways mean fewer unlucky collisions between addresses, at the
+cost of more comparisons on every access. When a set is full, a replacement
+policy chooses which line to evict, usually something close to ``least recently
+used''.
+
+\paragraph{What a miss costs.} The average memory access time is
+\begin{equation}
+\text{AMAT} = t_{\text{hit}} + (\text{miss rate}) \times (\text{miss penalty}).
+\end{equation}
+Take a 4-cycle hit and, pessimistically, a 200-cycle trip to main memory. Our
+loop misses once in sixteen loads, giving $4 + 200/16 = 16.5$ cycles on average,
+four times the hit time, from a miss rate of about six per cent. In practice a
+\emph{prefetcher} notices the steady march through memory and fetches lines before
+they are asked for, and an out-of-order core overlaps what misses remain. The gap
+between processor and memory speed, famously called the memory wall~\cite{wall},
+is the reason so much of a modern chip is cache.
+
+This is also where programmers meet the microarchitecture whether they want to or
+not. Walking a large two-dimensional array row by row and walking it column by
+column execute nearly the same instructions, and the second can be many times
+slower in C, because it touches a new line at almost every step. The answers
+agree. Only the time differs.
+
+\paragraph{Virtual memory.} The addresses in our loop are virtual. The \isa{}
+defines the page tables that map them to physical memory; the small cache of
+recent translations, the TLB, is microarchitecture. Even here the seam shows:
+when the operating system changes a mapping it must execute a special instruction
+(\texttt{sfence.vma} on RISC-V) so that stale translations are not used.
+
+\section{Measuring the difference}
+
+Execution time factors neatly into three terms~\cite{hp}:
+\begin{equation}
+\text{time} \;=\; \underbrace{\text{instructions}}_{\text{compiler and \isa}}
+\times \underbrace{\frac{\text{cycles}}{\text{instruction}}}_{\text{mostly microarchitecture}}
+\times \underbrace{\frac{\text{seconds}}{\text{cycle}}}_{\text{circuits and pipeline depth}} .
+\end{equation}
+
+To make the comparison concrete, suppose instruction fetch, execute and data
+memory each take 200\,ps and the two register stages 100\,ps. A single-cycle
+machine then needs an 800\,ps clock and a pipelined one 200\,ps.
+Figure~\ref{fig:chart} applies these figures to the loop.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.78\linewidth, height=52mm, xmin=0, xmax=3800,
+  bar width=4mm, axis x line*=bottom, axis y line*=left, xmajorgrids,
+  grid style={grey!25}, xlabel={time per iteration (ps)},
+  symbolic y coords={two-wide,predicted,rescheduled,pipelined,single-cycle}, ytick=data,
+  nodes near coords, every node near coord/.append style={font=\scriptsize},
+  tick label style={font=\footnotesize}, label style={font=\footnotesize}]
+\addplot[draw=spec, fill=spec!45] coordinates {(3200,single-cycle) (1400,pipelined) (1200,rescheduled) (800,predicted) (400,two-wide)};
+\end{axis}
+\end{tikzpicture}
+\caption{Illustrative time per loop iteration, assuming cache hits. The two-wide figure is an ideal bound at an unchanged clock.}
+\label{fig:chart}
+\end{figure}
+
+These are textbook numbers, not measurements of any chip. The shape is the
+point: an eightfold difference with the same four words of program. It also
+shows why ``cycles per instruction'' and clock rate cannot be judged one at a
+time.
+
+The same experiment has been run across \isa s. Blem, Menon and Sankaralingam
+compared x86 and Arm processors and concluded that the differences in
+performance and energy came mainly from implementation choices, with the \isa{}
+itself playing a small part~\cite{blem}. Their study dates from 2013 and covers
+particular chips, so it should be read as evidence and not as a law. It still
+cuts against the common habit of crediting a fast processor to its instruction
+set.
+
+Table~\ref{tab:impl} lists a few real designs. Each row is a different machine;
+rows with the same \isa{} run the same binaries, extensions permitting.
+
+\begin{table}[H]
+\centering\small
+\caption{Some microarchitectures and the \isa s they implement.}\label{tab:impl}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Design & \isa{} & Execution style\\
+\midrule
+AMD Zen 4 & x86-64 & out of order\\
+Intel Golden Cove & x86-64 & out of order\\
+Arm Cortex-A53 & AArch64 & in order\\
+Apple Firestorm & AArch64 & out of order\\
+Rocket & RISC-V & in order\\
+BOOM & RISC-V & out of order\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Speedups and their limits}
+
+The equation is a product, so an improvement to one term can be undone by another.
+A new instruction that reduces the instruction count but lengthens the clock may
+be a net loss. A higher clock frequency bought with a much deeper pipeline may
+raise the cycles per instruction. The only figure that cannot mislead is time to
+finish the work you care about.
+
+There is also a ceiling on what any single improvement can deliver. If a fraction
+$f$ of the running time is sped up by a factor $s$, the overall speedup is
+\begin{equation}
+S = \frac{1}{(1-f) + f/s} ,
+\end{equation}
+usually called Amdahl's law, after an argument made by the same Amdahl who helped
+define System/360~\cite{amdahllaw}. Speed up 80\% of a program tenfold and the
+whole runs about 3.6 times faster, not ten. Speed it up infinitely and the limit
+is five.
+
+\subsection{Comparing real machines}
+
+Vendors quote gigahertz, core counts and instructions per cycle, and none of these
+is a result. Instructions per cycle cannot be compared across \isa s, since the
+instructions differ, and clock rates cannot be compared across pipelines of
+different depth. Standard benchmark suites such as SPEC~CPU run real programs and
+report time, which is crude and honest. Even then the compiler is part of what is
+being measured.
+
+\section{Where the line blurs}
+
+\subsection{Memory ordering}
+
+Suppose two cores share variables \texttt{x} and \texttt{y}, both zero. Each
+writes one and then reads the other (Figure~\ref{fig:sb}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \foreach \x/\c/\w/\rd/\reg in {0/0/x/y/r1, 7/1/y/x/r2} {
+    \node[sbox, minimum width=38mm, minimum height=14mm] (c\c) at (\x,0)
+      {\textbf{core \c}\\ \texttt{\w\ = 1;}\\ \texttt{\reg\ = \rd;}};
+    \node[wbox, minimum width=38mm] (b\c) at (\x,-1.7) {store buffer: \texttt{\w\ = 1}};
+    \draw[->] (c\c) -- (b\c);
+  }
+  \node[gbox, minimum width=110mm] (m) at (3.5,-3.3) {shared memory: \texttt{x = 0, y = 0} (for the moment)};
+  \draw[->, dashed] (b0) -- (b0 |- m.north);
+  \draw[->, dashed] (b1) -- (b1 |- m.north);
+\end{tikzpicture}
+\caption{Each write waits in a private buffer while the following read goes ahead.}
+\label{fig:sb}
+\end{figure}
+
+Intuition says at least one core must read 1. Under Lamport's \emph{sequential
+consistency}, where all operations interleave in one global order that respects
+each program, that is true~\cite{lamport}. Real x86 processors can nevertheless
+return zero to both, and so can Arm and RISC-V ones. The store buffer is a
+piece of microarchitecture, but its effect can be observed by software, so the
+\isa{} has to own up to it. x86 does so with a model called total store
+order~\cite{sewell}. A programmer who needs the stronger guarantee must ask for
+it with a fence or an atomic operation.
+
+The fix for our example is one line on each side:
+
+\begin{lstlisting}[caption={Forbidding the surprising outcome on RISC-V.},label={lst:fence}]
+sw    t1, 0(a0)       # x = 1
+fence rw, rw          # order it before what follows
+lw    t2, 0(a1)       # r1 = y
+\end{lstlisting}
+
+With the fence on both cores, at least one of them must see the other's write.
+Programmers in higher-level languages rarely write fences; they use atomics and
+locks, and the compiler inserts whatever the target \isa{} requires. This is a
+good example of a layered promise: C and C++ have their own memory model, mapped
+on to a different one for each \isa. Code with a data race that happens to work
+on x86 can fail when moved to Arm, because it had been leaning on the stronger
+ordering.
+
+\subsection{Coherence: keeping copies honest}
+
+Each core has private caches, so one line of memory may have several copies.
+\emph{Coherence} protocols make sure they never disagree. A classic scheme,
+MESI~\cite{mesi}, marks each copy as Modified, Exclusive, Shared or Invalid
+(Figure~\ref{fig:mesi}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[->, every state/.style={minimum size=19mm, align=center, inner sep=0pt, fill=specbg, draw=spec}]
+  \node[state] (I) at (0,0) {Invalid};
+  \node[state] (E) at (6,0) {Exclusive};
+  \node[state] (S) at (0,-4) {Shared};
+  \node[state] (M) at (6,-4) {Modified};
+  \path (I) edge node[above, note] {read, no other copy} (E)
+        (I) edge[bend right=18] node[left, note, align=right] {read, others\\ have it} (S)
+        (S) edge[bend right=18] node[right, note, align=left] {another core\\ writes} (I)
+        (E) edge node[right, note] {we write} (M)
+        (S) edge[bend right=12] node[below, note] {we write (invalidate others)} (M)
+        (M) edge[bend right=12] node[above, note] {another core reads} (S)
+        (E) edge node[pos=0.25, above, note, sloped] {another reads} (S);
+\end{tikzpicture}
+\caption{The main transitions of the MESI protocol. Some are omitted for clarity.}
+\label{fig:mesi}
+\end{figure}
+
+Coherence concerns a single address. Consistency, the subject of the previous
+section, concerns the order in which writes to \emph{different} addresses become
+visible. The protocol itself is microarchitecture, but its effects can be felt:
+two threads updating neighbouring variables that share a cache line will pass that
+line back and forth and slow each other badly. This is called \emph{false
+sharing}, and no line of the \isa{} will warn you about it.
+
+\subsection{Speculation and leakage}\label{sec:leak}
+
+A processor that guesses a branch starts executing before it knows whether it
+should. When the guess is wrong, it restores registers as if nothing had
+happened. The caches are not restored, because the \isa{} never mentioned them
+(Figure~\ref{fig:spectre}).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[wbox] (g) at (0,0) {wrong guess};
+  \node[box] (e) at (3.6,0) {instructions run\\ speculatively};
+  \node[sbox, minimum width=44mm] (a) at (9,0.85) {registers: \textbf{rolled back}\\ {\scriptsize covered by the \isa}};
+  \node[wbox, minimum width=44mm] (c) at (9,-0.85) {cache contents: \textbf{changed}\\ {\scriptsize observable through timing}};
+  \draw[->] (g) -- (e);
+  \draw[->] (e.east) -- ++(0.5,0) |- (a.west);
+  \draw[->] (e.east) -- ++(0.5,0) |- (c.west);
+\end{tikzpicture}
+\caption{The gap exploited by speculative-execution attacks.}
+\label{fig:spectre}
+\end{figure}
+
+The Spectre attacks, made public in 2018, used exactly this gap to read data
+that a program had no right to see~\cite{kocher}. Every instruction behaved as
+specified. The specification simply had nothing to say about the thing that
+leaked. We find this the most instructive failure in the whole subject, because
+no one had broken the contract.
+
+The best known form can be written in three lines of C:
+
+\begin{lstlisting}[language=C,caption={The pattern behind Spectre variant 1.},label={lst:spectre}]
+if (x < array1_size) {
+    y = array2[array1[x] * 4096];
+}
+\end{lstlisting}
+
+The code is correct: it checks the bound before using \texttt{x}. An attacker
+first calls it many times with legal values, teaching the predictor that the check
+passes. Then comes an illegal \texttt{x}. While the processor is still waiting to
+learn \texttt{array1\_size}, it goes ahead, reads a secret byte beyond the end of
+\texttt{array1}, and uses that byte to choose which part of \texttt{array2} to
+load. The guess is soon found to be wrong and the registers are cleaned up. One
+line of \texttt{array2} is still in the cache. By timing an access to each
+candidate, the attacker sees which one is fast and reads off the byte.
+
+The related Meltdown attack exploited a delay in enforcing memory permissions on
+some processors~\cite{meltdown}. The responses have come from every layer:
+microcode updates, operating system changes that separate address spaces more
+strictly, compilers that place barriers at sensitive points, and new
+architectural instructions for restraining prediction. The last is the telling
+one. Behaviour that had been private to the microarchitecture now has to be
+mentioned in the contract, so that software can control it.
+
+\section{Living with the contract}
+
+\subsection{When hardware breaks its word}
+
+Sometimes an implementation is simply wrong. In 1994 it emerged that Intel's
+Pentium returned slightly incorrect results for certain floating-point divisions.
+The specification was clear and the chip disagreed with it, and Intel ended up
+offering replacements, at a charge of several hundred million dollars. Less
+dramatic faults are routine, and vendors publish lists of them as \emph{errata}.
+Many processors, x86 ones especially, implement some instructions with
+\emph{microcode}, internal sequences that can be patched after the chip is sold.
+It is a layer of software inside the hardware, and it lets a vendor repair the
+implementation so that it honours the contract again.
+
+\subsection{Running someone else's binary}
+
+The contract can also be honoured by software. An \emph{emulator} such as QEMU
+reads instructions for one \isa{} and performs their effects on another. A
+\emph{binary translator}, such as Apple's Rosetta~2, converts x86-64 code into
+Arm code, mostly ahead of time, and then runs the result natively. The hardest
+part is often not the arithmetic but the fine print. x86 programs may rely on its
+stronger memory ordering, so a naive translation to Arm would be subtly wrong,
+while adding fences everywhere would be slow. Apple's chips offer a hardware mode
+that provides x86-style ordering, a neat case of a microarchitecture helping to
+keep a foreign contract.
+
+The same idea underlies virtual instruction sets. Java bytecode and WebAssembly
+are contracts with no chip as their main target, translated to whatever hardware
+is present when the program runs.
+
+\subsection{A summary of the boundary}
+
+\begin{table}[H]
+\centering\small
+\caption{Which side of the line.}\label{tab:side}
+\begin{tabularx}{\linewidth}{@{}XX@{}}
+\toprule
+Specified by the \isa & Left to the microarchitecture\\
+\midrule
+instructions and their encodings & pipeline depth and width\\
+registers visible to programs & number of physical registers\\
+results of every operation & how long each operation takes\\
+memory ordering rules & store buffers, coherence protocol\\
+exceptions and privilege levels & reorder buffer, speculation\\
+page table format & TLB and cache sizes, prefetchers\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A rule of thumb follows. To make a program \emph{correct}, read the left column.
+To make it \emph{fast}, you will end up reading the right one. To make it
+\emph{secure}, at present, you need both.
+
+\section{Conclusion}
+
+The separation between \isa{} and microarchitecture is one of the most
+productive agreements in engineering. It let a loop like ours survive a long run
+of hardware ideas, from simple datapaths to cores that guess, reorder and cache,
+without a change to its source or its bytes. The price is that whatever the
+contract leaves unsaid is free to vary. Usually that freedom shows up as speed.
+Sometimes it shows up as a surprising memory read or a security hole, and then
+the contract has to grow.
+
+So when someone says a new chip has a new architecture, it is worth asking which
+one they mean.
+
+\section*{Acknowledgement}
+The first author is grateful to Prof.~Jyotiprakash Mishra for the inspiration to
+pursue this beautiful part of computer science.
+
+\begin{thebibliography}{99}\footnotesize\setlength{\itemsep}{0pt}
+\bibitem{amdahl} G.~M.~Amdahl, G.~A.~Blaauw and F.~P.~Brooks, ``Architecture of the IBM System/360,'' \emph{IBM Journal of Research and Development}, 8(2), 1964.
+\bibitem{riscv} A.~Waterman and K.~Asanovi\'c (eds.), \emph{The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA}. RISC-V International.
+\bibitem{hp} J.~L.~Hennessy and D.~A.~Patterson, \emph{Computer Architecture: A Quantitative Approach}, 6th ed. Morgan Kaufmann, 2017.
+\bibitem{smith} J.~E.~Smith, ``A study of branch prediction strategies,'' \emph{Proc.\ 8th International Symposium on Computer Architecture}, 1981.
+\bibitem{tomasulo} R.~M.~Tomasulo, ``An efficient algorithm for exploiting multiple arithmetic units,'' \emph{IBM Journal of Research and Development}, 11(1), 1967.
+\bibitem{blem} E.~Blem, J.~Menon and K.~Sankaralingam, ``Power struggles: revisiting the RISC vs.\ CISC debate on contemporary ARM and x86 architectures,'' \emph{Proc.\ HPCA}, 2013.
+\bibitem{lamport} L.~Lamport, ``How to make a multiprocessor computer that correctly executes multiprocess programs,'' \emph{IEEE Transactions on Computers}, C-28(9), 1979.
+\bibitem{sewell} P.~Sewell, S.~Sarkar, S.~Owens, F.~Zappa Nardelli and M.~O.~Myreen, ``x86-TSO: a rigorous and usable programmer's model for x86 multiprocessors,'' \emph{Communications of the ACM}, 53(7), 2010.
+\bibitem{kocher} P.~Kocher et al., ``Spectre attacks: exploiting speculative execution,'' \emph{Proc.\ IEEE Symposium on Security and Privacy}, 2019.
+\bibitem{ditzel} D.~A.~Patterson and D.~R.~Ditzel, ``The case for the reduced instruction set computer,'' \emph{ACM SIGARCH Computer Architecture News}, 8(6), 1980.
+\bibitem{tage} A.~Seznec and P.~Michaud, ``A case for (partially) tagged geometric history length branch prediction,'' \emph{Journal of Instruction-Level Parallelism}, 8, 2006.
+\bibitem{wall} W.~A.~Wulf and S.~A.~McKee, ``Hitting the memory wall: implications of the obvious,'' \emph{ACM SIGARCH Computer Architecture News}, 23(1), 1995.
+\bibitem{amdahllaw} G.~M.~Amdahl, ``Validity of the single processor approach to achieving large scale computing capabilities,'' \emph{Proc.\ AFIPS Spring Joint Computer Conference}, 1967.
+\bibitem{mesi} M.~S.~Papamarcos and J.~H.~Patel, ``A low-overhead coherence solution for multiprocessors with private cache memories,'' \emph{Proc.\ 11th International Symposium on Computer Architecture}, 1984.
+\bibitem{meltdown} M.~Lipp et al., ``Meltdown: reading kernel memory from user space,'' \emph{Proc.\ 27th USENIX Security Symposium}, 2018.
+\end{thebibliography}
+
+\end{document}
